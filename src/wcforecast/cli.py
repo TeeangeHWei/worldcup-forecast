@@ -1,4 +1,4 @@
-"""Command-line interface: ``wcforecast {forecast,predict,validate,odds}``."""
+"""Command-line interface: ``wcforecast {forecast,predict,validate,odds,collect-odds}``."""
 from __future__ import annotations
 
 import argparse
@@ -11,6 +11,7 @@ from .teams import HOSTS, INDEX
 
 CUTOFF_2026 = "2026-06-11"
 CACHE_MODEL = data.CACHE / "model_2026.pkl"
+DEFAULT_ODDS_SNAPSHOT = data.DATA_DIR / "market" / "odds_snapshots.csv"
 
 
 def _build_2026_model(refit: bool = False):
@@ -85,6 +86,18 @@ def cmd_odds(args):
               f"   {ph:.2f}/{pd_:.2f}/{pa:.2f}")
 
 
+def cmd_collect_odds(args):
+    n, path = markets.collect_bookmaker_snapshots(
+        regions=args.regions,
+        out=args.out,
+        use_cache=not args.fresh,
+    )
+    if path is None:
+        print(f"Collected {n} bookmaker 1X2 rows.")
+    else:
+        print(f"Appended {n} bookmaker 1X2 rows to {path}.")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="wcforecast",
                                  description="Structural + Bayesian World Cup forecaster.")
@@ -109,6 +122,16 @@ def main(argv=None):
     o = sub.add_parser("odds", help="live bookmaker consensus odds (needs ODDS_API_KEY)")
     o.add_argument("--regions", default="eu,uk")
     o.set_defaults(func=cmd_odds)
+
+    co = sub.add_parser("collect-odds",
+                        help="append bookmaker 1X2 odds snapshots for later training")
+    co.add_argument("--regions", default="eu,uk",
+                    help="The Odds API regions, e.g. eu,uk,us,au")
+    co.add_argument("--out", default=str(DEFAULT_ODDS_SNAPSHOT),
+                    help="CSV path for appended snapshots")
+    co.add_argument("--fresh", action="store_true",
+                    help="bypass the local 6-hour API response cache")
+    co.set_defaults(func=cmd_collect_odds)
 
     args = ap.parse_args(argv)
     args.func(args)

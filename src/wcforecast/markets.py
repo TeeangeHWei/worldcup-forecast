@@ -6,11 +6,13 @@ ONLY to score/benchmark the forecast and is NEVER an input to the model.
 """
 from __future__ import annotations
 
+import csv
 import json
 import os
 import re
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import requests
 
@@ -146,9 +148,10 @@ def _odds_key(key=None):
     return key
 
 
-def fetch_bookmaker_odds(key=None, regions="eu,uk", use_cache=True, max_age=_ODDS_TTL):
+def fetch_bookmaker_odds(key=None, regions="eu,uk", markets="h2h",
+                         use_cache=True, max_age=_ODDS_TTL):
     """Raw World Cup odds from The Odds API, cached to avoid burning the free quota."""
-    sig = f"{regions}|h2h"
+    sig = f"{regions}|{markets}"
     if use_cache and _ODDS_CACHE.exists():
         try:
             c = json.loads(_ODDS_CACHE.read_text())
@@ -157,7 +160,7 @@ def fetch_bookmaker_odds(key=None, regions="eu,uk", use_cache=True, max_age=_ODD
         except Exception:
             pass
     r = requests.get(f"{ODDS_API}/sports/soccer_fifa_world_cup/odds", params={
-        "apiKey": _odds_key(key), "regions": regions, "markets": "h2h",
+        "apiKey": _odds_key(key), "regions": regions, "markets": markets,
         "oddsFormat": "decimal"}, timeout=20)
     r.raise_for_status()
     data = r.json()
@@ -194,3 +197,92 @@ def bookmaker_games(key=None, regions="eu,uk"):
     out = [bookmaker_consensus_1x2(e) for e in fetch_bookmaker_odds(key, regions=regions)]
     out = [g for g in out if g and g["home_team"] in INDEX and g["away_team"] in INDEX]
     return sorted(out, key=lambda g: g["kickoff"] or "")
+
+
+def _bk_name(n):
+    return _BK_NAMES.get((n or "").strip(), (n or "").strip())
+
+
+def _price(outcomes: dict, raw_name: str, canonical_name: str):
+    if raw_name in outcomes:
+        return outcomes[raw_name]
+    if canonical_name in outcomes:
+        return outcomes[canonical_name]
+    return None
+
+
+def bookmaker_snapshot_rows(events, fetched_at: str | None = None) -> list[dict]:
+    """Flatten The Odds API events into one CSV-ready row per bookmaker 1X2 market."""
+    fetched_at = fetched_at or datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    rows = []
+    for event in events:
+        raw_home, raw_away = event.get("home_team"), event.get("away_team")
+        home, away = _bk_name(raw_home), _bk_name(raw_away)
+        if home not in INDEX or away not in INDEX:
+            continue
+        for bk in event.get("bookmakers", []):
+            for mk in bk.get("markets", []):
+                if mk.get("key") != "h2h":
+                    continue
+                outcomes = {x.get("name"): float(x["price"]) for x in mk.get("outcomes", [])
+                            if x.get("name") and x.get("price")}
+                oh = _price(outcomes, raw_home, home)
+                od = outcomes.get("Draw")
+                oa = _price(outcomes, raw_away, away)
+                if not (oh and od and oa):
+                    continue
+                ih, id_, ia = 1.0 / oh, 1.0 / od, 1.0 / oa
+                fair = devig(ih, id_, ia)
+                if fair is None:
+                    continue
+                fh, fd, fa = fair
+                rows.append({
+                    "fetched_at": fetched_at,
+                    "event_id": event.get("id", ""),
+                    "commence_time": event.get("commence_time", ""),
+                    "home_team": home,
+                    "away_team": away,
+                    "bookmaker_key": bk.get("key", ""),
+                    "bookmaker_title": bk.get("title", ""),
+                    "bookmaker_last_update": bk.get("last_update", ""),
+                    "market_last_update": mk.get("last_update", ""),
+                    "odds_home": oh,
+                    "odds_draw": od,
+                    "odds_away": oa,
+                    "implied_home": ih,
+                    "implied_draw": id_,
+                    "implied_away": ia,
+                    "overround": ih + id_ + ia,
+                    "fair_home": fh,
+                    "fair_draw": fd,
+                    "fair_away": fa,
+                })
+    return sorted(rows, key=lambda r: (r["commence_time"], r["home_team"],
+                                      r["away_team"], r["bookmaker_key"]))
+
+
+def append_snapshot_csv(path, rows: list[dict]) -> int:
+    """Append odds snapshot rows to ``path`` and write a header for new files."""
+    if not rows:
+        return 0
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_header = not path.exists() or path.stat().st_size == 0
+    fieldnames = list(rows[0])
+    with path.open("a", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        if write_header:
+            writer.writeheader()
+        writer.writerows(rows)
+    return len(rows)
+
+
+def collect_bookmaker_snapshots(key=None, regions="eu,uk", out=None,
+                                use_cache: bool = False) -> tuple[int, Path | None]:
+    """Fetch current 1X2 odds from The Odds API and append CSV training snapshots."""
+    events = fetch_bookmaker_odds(key=key, regions=regions, markets="h2h", use_cache=use_cache)
+    rows = bookmaker_snapshot_rows(events)
+    if out is None:
+        return len(rows), None
+    path = Path(out)
+    return append_snapshot_csv(path, rows), path

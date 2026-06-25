@@ -81,6 +81,7 @@ wcforecast forecast              # 2026 冠军概率（双轨）
 wcforecast predict Brazil Morocco
 wcforecast validate              # 带显著性检验的样本外评分表
 ODDS_API_KEY=xxxx wcforecast odds   # 实时博彩公司共识（可选，需要免费 key）
+ODDS_API_KEY=xxxx wcforecast collect-odds --fresh  # 保存赔率快照供后续训练
 ```
 
 需要 Python >= 3.10。首次运行会自动下载公开比赛和排名数据集；小型的冻结 2026 输入
@@ -192,6 +193,30 @@ m = model.fit(matches, s, weights=ratings.recency_weights(matches, "2026-06-11")
 simulate.champion_probabilities(m, s, n_sims=20000).head()
 predict.calibrate(m.match_probs("Brazil", "Morocco", home_advantage=0.0))
 ```
+
+## 接入 The Odds API
+
+1. 到 [the-odds-api.com](https://the-odds-api.com/) 申请 API key。
+2. 在本机设置环境变量（不要把 key 提交进 Git）：
+
+```bash
+export ODDS_API_KEY="你的key"
+```
+
+查看实时博彩公司 1X2 共识概率：
+
+```bash
+wcforecast odds --regions eu,uk
+```
+
+采集逐博彩公司赔率快照，用作后续盘口模型训练数据：
+
+```bash
+wcforecast collect-odds --regions eu,uk --fresh
+```
+
+默认写入 `data/market/odds_snapshots.csv`，其中包含原始赔率、隐含概率、庄家水位
+和线性去水后的 fair probability。`data/market/` 已被 `.gitignore` 忽略，避免误提交本地盘口数据。
 
 ## 设计原则：独立于市场
 

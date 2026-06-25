@@ -89,6 +89,7 @@ wcforecast forecast              # 2026 champion probabilities (dual-track)
 wcforecast predict Brazil Morocco
 wcforecast validate              # out-of-sample scorecard with significance tests
 ODDS_API_KEY=xxxx wcforecast odds   # live bookmaker consensus (optional, free key)
+ODDS_API_KEY=xxxx wcforecast collect-odds --fresh  # save odds snapshots for training
 ```
 
 Python ≥ 3.10. First run auto-downloads the public match/ranking datasets; the small
@@ -200,6 +201,31 @@ m = model.fit(matches, s, weights=ratings.recency_weights(matches, "2026-06-11")
 simulate.champion_probabilities(m, s, n_sims=20000).head()
 predict.calibrate(m.match_probs("Brazil", "Morocco", home_advantage=0.0))
 ```
+
+## The Odds API setup
+
+1. Get an API key from [the-odds-api.com](https://the-odds-api.com/).
+2. Set it locally as an environment variable (never commit the key):
+
+```bash
+export ODDS_API_KEY="your-key"
+```
+
+Show live bookmaker 1X2 consensus probabilities:
+
+```bash
+wcforecast odds --regions eu,uk
+```
+
+Collect per-bookmaker odds snapshots for later market-model training:
+
+```bash
+wcforecast collect-odds --regions eu,uk --fresh
+```
+
+By default this appends to `data/market/odds_snapshots.csv`, with raw odds, implied
+probabilities, overround and linearly de-vigged fair probabilities. `data/market/` is
+git-ignored so local market data is not committed by accident.
 
 ## Design principle: independence from the market
 
