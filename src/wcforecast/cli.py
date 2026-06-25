@@ -5,7 +5,7 @@ import argparse
 from pathlib import Path
 
 
-from . import data, markets, predict
+from . import corners, data, markets, predict
 from . import model as model_mod
 from . import props as props_mod
 from . import ratings, simulate
@@ -174,6 +174,54 @@ def cmd_props_report(args):
     print(f"Wrote {csv_out}")
 
 
+def cmd_corners_train(args):
+    df = corners.load_corner_training(refresh=args.refresh)
+    cm = corners.fit_corner_model(df)
+    s = corners.model_summary(cm)
+    print("\nCorner model training data")
+    print(f"  matches: {len(df)}")
+    print(f"  teams:   {s['n_teams']}")
+    print(f"  mean total corners: {s['total_mean']:.2f}")
+    print(f"  total-corner variance: {s['total_var']:.2f}")
+    print(f"  cache: {corners.CORNER_CACHE}")
+
+
+def _print_corner_eval(label: str, out: dict, water: float) -> None:
+    print(f"  {label:24} 水{water:.2f}  命中 {out['model_win'] * 100:5.1f}%"
+          f"  走 {out['push'] * 100:5.1f}%  EV {out['ev'] * 100:+6.1f}%")
+
+
+def cmd_corners_eval(args):
+    cm = corners.fit_corner_model()
+    pressure_share = None
+    if not args.no_pressure:
+        gm, _ = _build_2026_model(False)
+        score_probs, xgh, xga = props_mod.score_matrix(gm, args.home, args.away)
+        del score_probs
+        pressure_share = xgh / max(xgh + xga, 1e-9)
+    lam_h, lam_a = cm.expected(args.home, args.away, pressure_share=pressure_share,
+                               pressure_weight=args.pressure_weight)
+    print(f"\n{args.home} vs {args.away} corner model")
+    print(f"  expected corners: {args.home} {lam_h:.2f} - {args.away} {lam_a:.2f}"
+          f"  total {lam_h + lam_a:.2f}")
+    if pressure_share is not None:
+        print(f"  pressure input: {args.home} xG share {pressure_share * 100:.1f}%"
+              f"  weight {args.pressure_weight:.2f}")
+    for spec in args.total:
+        side, line, water = spec.split(":")
+        out = corners.total_ev(cm, args.home, args.away, side, float(line), float(water),
+                               pressure_share=pressure_share,
+                               pressure_weight=args.pressure_weight)
+        _print_corner_eval(f"{'大' if side == 'Over' else '小'} {float(line):g} 角球",
+                           out, float(water))
+    for spec in args.handicap:
+        side, line, water = spec.split(":")
+        out = corners.handicap_ev(cm, args.home, args.away, side, float(line), float(water),
+                                  pressure_share=pressure_share,
+                                  pressure_weight=args.pressure_weight)
+        _print_corner_eval(f"{side} {float(line):+g} 角球", out, float(water))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="wcforecast",
                                  description="Structural + Bayesian World Cup forecaster.")
@@ -240,6 +288,25 @@ def main(argv=None):
                     help="maximum HK water for main-line reporting")
     pr.add_argument("--refit", action="store_true")
     pr.set_defaults(func=cmd_props_report)
+
+    ct = sub.add_parser("corners-train",
+                        help="build/cache StatsBomb open-data corner training set")
+    ct.add_argument("--refresh", action="store_true")
+    ct.set_defaults(func=cmd_corners_train)
+
+    ce = sub.add_parser("corners-eval",
+                        help="evaluate corner totals/handicaps with the corner model")
+    ce.add_argument("home")
+    ce.add_argument("away")
+    ce.add_argument("--total", action="append", default=[],
+                    help="side:line:water, e.g. Over:9:0.89")
+    ce.add_argument("--handicap", action="append", default=[],
+                    help="team:line:water, e.g. Curaçao:4.5:0.85")
+    ce.add_argument("--no-pressure", action="store_true",
+                    help="do not adjust corner share with the goal model's xG share")
+    ce.add_argument("--pressure-weight", type=float, default=0.8,
+                    help="blend weight for xG pressure share in team corner split")
+    ce.set_defaults(func=cmd_corners_eval)
 
     args = ap.parse_args(argv)
     args.func(args)
