@@ -211,21 +211,36 @@ predict.calibrate(m.match_probs("Brazil", "Morocco", home_advantage=0.0))
 export ODDS_API_KEY="your-key"
 ```
 
+You can also place it in a root `.env` file; the CLI reads it automatically:
+
+```bash
+printf 'ODDS_API_KEY=your-key\n' > .env
+```
+
+Check remaining usage credits via The Odds API's zero-cost `/sports` endpoint:
+
+```bash
+wcforecast quota
+```
+
 Show live bookmaker 1X2 consensus probabilities:
 
 ```bash
-wcforecast odds --regions eu,uk
+wcforecast odds --regions eu
 ```
 
 Collect per-bookmaker odds snapshots for later market-model training:
 
 ```bash
-wcforecast collect-odds --regions eu,uk --fresh
+wcforecast collect-odds --regions eu
 ```
 
 By default this appends to `data/market/odds_snapshots.csv`, with raw odds, implied
 probabilities, overround and linearly de-vigged fair probabilities. `data/market/` is
 git-ignored so local market data is not committed by accident.
+The CLI reuses a local 6-hour API cache by default; use `--fresh` only when you truly want
+to spend credits. Current odds cost is approximately `number of markets × number of
+regions`, so low-quota runs should start with `--regions eu` and `h2h` only.
 
 ## Design principle: independence from the market
 

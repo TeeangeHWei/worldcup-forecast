@@ -138,25 +138,71 @@ _BK_NAMES = {"USA": "United States", "Korea Republic": "South Korea", "South Kor
              "Cape Verde Islands": "Cape Verde", "Cote d'Ivoire": "Ivory Coast",
              "Côte d'Ivoire": "Ivory Coast", "DR Congo": "DR Congo", "Curacao": "Curaçao",
              "IR Iran": "Iran"}
+_QUOTA_HEADERS = ("x-requests-remaining", "x-requests-used", "x-requests-last")
+
+
+def _dotenv_key() -> str | None:
+    """Read ``ODDS_API_KEY`` from a local .env if the shell environment is unset."""
+    for base in (Path.cwd(), *Path.cwd().parents):
+        path = base / ".env"
+        if not path.exists():
+            continue
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key.strip() == "ODDS_API_KEY":
+                return value.strip().strip("\"'")
+    return None
 
 
 def _odds_key(key=None):
-    key = key or os.environ.get("ODDS_API_KEY")
+    key = key or os.environ.get("ODDS_API_KEY") or _dotenv_key()
     if not key:
         raise SystemExit("Set ODDS_API_KEY (free at https://the-odds-api.com) to fetch "
                          "bookmaker odds, or skip with --no-bookmaker.")
     return key
 
 
+def quota_from_headers(headers) -> dict[str, str]:
+    """Extract The Odds API usage headers from a response."""
+    return {h: headers[h] for h in _QUOTA_HEADERS if h in headers}
+
+
+def estimate_usage_cost(regions: str, markets: str = "h2h") -> int:
+    """Estimate current-odds cost: number of unique regions × unique markets."""
+    rs = {r.strip() for r in regions.split(",") if r.strip()}
+    ms = {m.strip() for m in markets.split(",") if m.strip()}
+    return len(rs) * len(ms)
+
+
+def quota_status(key=None) -> dict[str, str]:
+    """Fetch current usage headers via the zero-cost ``/sports`` endpoint."""
+    r = requests.get(f"{ODDS_API}/sports", params={"apiKey": _odds_key(key)}, timeout=20)
+    r.raise_for_status()
+    return quota_from_headers(r.headers)
+
+
+def _iso_from_ts(ts: float) -> str:
+    return datetime.fromtimestamp(float(ts), timezone.utc).replace(microsecond=0).isoformat()
+
+
 def fetch_bookmaker_odds(key=None, regions="eu,uk", markets="h2h",
-                         use_cache=True, max_age=_ODDS_TTL):
+                         use_cache=True, max_age=_ODDS_TTL, return_meta: bool = False):
     """Raw World Cup odds from The Odds API, cached to avoid burning the free quota."""
     sig = f"{regions}|{markets}"
     if use_cache and _ODDS_CACHE.exists():
         try:
             c = json.loads(_ODDS_CACHE.read_text())
-            if c.get("sig") == sig and (time.time() - c.get("ts", 0)) < max_age:
-                return c["data"]
+            ts = c.get("ts", 0)
+            age = time.time() - ts
+            if c.get("sig") == sig and age < max_age:
+                meta = {"cached": True, "cache_age_seconds": age,
+                        "cache_max_age_seconds": max_age,
+                        "fetched_at": c.get("fetched_at") or _iso_from_ts(ts),
+                        "quota": c.get("quota", {})}
+                return (c["data"], meta) if return_meta else c["data"]
         except Exception:
             pass
     r = requests.get(f"{ODDS_API}/sports/soccer_fifa_world_cup/odds", params={
@@ -164,9 +210,15 @@ def fetch_bookmaker_odds(key=None, regions="eu,uk", markets="h2h",
         "oddsFormat": "decimal"}, timeout=20)
     r.raise_for_status()
     data = r.json()
+    quota = quota_from_headers(r.headers)
+    fetched_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     CACHE.mkdir(parents=True, exist_ok=True)
-    _ODDS_CACHE.write_text(json.dumps({"ts": time.time(), "sig": sig, "data": data}))
-    return data
+    _ODDS_CACHE.write_text(json.dumps({"ts": time.time(), "sig": sig,
+                                       "fetched_at": fetched_at, "quota": quota,
+                                       "data": data}))
+    meta = {"cached": False, "cache_age_seconds": 0.0,
+            "cache_max_age_seconds": max_age, "fetched_at": fetched_at, "quota": quota}
+    return (data, meta) if return_meta else data
 
 
 def bookmaker_consensus_1x2(event):
@@ -192,11 +244,15 @@ def bookmaker_consensus_1x2(event):
         "overround": ph + pd_ + pa, "p1x2": dv}
 
 
-def bookmaker_games(key=None, regions="eu,uk"):
+def bookmaker_games(key=None, regions="eu,uk", use_cache=True, max_age=_ODDS_TTL,
+                    return_meta: bool = False):
     """Per-match bookmaker consensus 1X2 for all upcoming World Cup matches."""
-    out = [bookmaker_consensus_1x2(e) for e in fetch_bookmaker_odds(key, regions=regions)]
+    events, meta = fetch_bookmaker_odds(key, regions=regions, use_cache=use_cache,
+                                        max_age=max_age, return_meta=True)
+    out = [bookmaker_consensus_1x2(e) for e in events]
     out = [g for g in out if g and g["home_team"] in INDEX and g["away_team"] in INDEX]
-    return sorted(out, key=lambda g: g["kickoff"] or "")
+    games = sorted(out, key=lambda g: g["kickoff"] or "")
+    return (games, meta) if return_meta else games
 
 
 def _bk_name(n):
@@ -261,12 +317,23 @@ def bookmaker_snapshot_rows(events, fetched_at: str | None = None) -> list[dict]
                                       r["away_team"], r["bookmaker_key"]))
 
 
+def _snapshot_key(row: dict) -> tuple[str, str, str, str]:
+    return (str(row.get("fetched_at", "")), str(row.get("event_id", "")),
+            str(row.get("bookmaker_key", "")), str(row.get("market_last_update", "")))
+
+
 def append_snapshot_csv(path, rows: list[dict]) -> int:
     """Append odds snapshot rows to ``path`` and write a header for new files."""
     if not rows:
         return 0
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.stat().st_size > 0:
+        with path.open(newline="", encoding="utf-8") as f:
+            seen = {_snapshot_key(r) for r in csv.DictReader(f)}
+        rows = [r for r in rows if _snapshot_key(r) not in seen]
+        if not rows:
+            return 0
     write_header = not path.exists() or path.stat().st_size == 0
     fieldnames = list(rows[0])
     with path.open("a", newline="", encoding="utf-8") as f:
@@ -278,11 +345,17 @@ def append_snapshot_csv(path, rows: list[dict]) -> int:
 
 
 def collect_bookmaker_snapshots(key=None, regions="eu,uk", out=None,
-                                use_cache: bool = False) -> tuple[int, Path | None]:
+                                use_cache: bool = True, max_age=_ODDS_TTL,
+                                return_meta: bool = False):
     """Fetch current 1X2 odds from The Odds API and append CSV training snapshots."""
-    events = fetch_bookmaker_odds(key=key, regions=regions, markets="h2h", use_cache=use_cache)
-    rows = bookmaker_snapshot_rows(events)
+    events, meta = fetch_bookmaker_odds(key=key, regions=regions, markets="h2h",
+                                        use_cache=use_cache, max_age=max_age,
+                                        return_meta=True)
+    rows = bookmaker_snapshot_rows(events, fetched_at=meta.get("fetched_at"))
+    path = None
     if out is None:
-        return len(rows), None
-    path = Path(out)
-    return append_snapshot_csv(path, rows), path
+        n = len(rows)
+    else:
+        path = Path(out)
+        n = append_snapshot_csv(path, rows)
+    return (n, path, meta) if return_meta else (n, path)

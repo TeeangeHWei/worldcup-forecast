@@ -1,4 +1,4 @@
-"""Command-line interface: ``wcforecast {forecast,predict,validate,odds,collect-odds}``."""
+"""Command-line interface: ``wcforecast {forecast,predict,validate,odds,collect-odds,quota}``."""
 from __future__ import annotations
 
 import argparse
@@ -12,6 +12,35 @@ from .teams import HOSTS, INDEX
 CUTOFF_2026 = "2026-06-11"
 CACHE_MODEL = data.CACHE / "model_2026.pkl"
 DEFAULT_ODDS_SNAPSHOT = data.DATA_DIR / "market" / "odds_snapshots.csv"
+
+
+def _max_age_seconds(hours: float) -> float:
+    return max(0.0, float(hours) * 3600.0)
+
+
+def _quota_line(meta: dict | None) -> str:
+    if not meta:
+        return ""
+    quota = meta.get("quota") or meta
+    parts = []
+    for key, label in (("x-requests-last", "last"),
+                       ("x-requests-used", "used"),
+                       ("x-requests-remaining", "remaining")):
+        if key in quota:
+            parts.append(f"{label}={quota[key]}")
+    return ", ".join(parts)
+
+
+def _print_cache_and_quota(meta: dict, regions: str, markets_: str = "h2h") -> None:
+    cost = markets.estimate_usage_cost(regions, markets_)
+    if meta.get("cached"):
+        age_minutes = meta.get("cache_age_seconds", 0.0) / 60.0
+        print(f"[odds] used cache ({age_minutes:.1f} min old); estimated fresh cost={cost} credits")
+    else:
+        print(f"[odds] fetched fresh; estimated cost={cost} credits")
+    q = _quota_line(meta)
+    if q:
+        print(f"[quota] {q}")
 
 
 def _build_2026_model(refit: bool = False):
@@ -75,7 +104,13 @@ def cmd_validate(args):
 
 
 def cmd_odds(args):
-    games = markets.bookmaker_games(regions=args.regions)
+    games, meta = markets.bookmaker_games(
+        regions=args.regions,
+        use_cache=not args.fresh,
+        max_age=_max_age_seconds(args.stale_after_hours),
+        return_meta=True,
+    )
+    _print_cache_and_quota(meta, args.regions)
     print(f"\nBookmaker consensus 1X2 (de-vigged) — {len(games)} upcoming matches\n")
     print(f"  {'kickoff (UTC)':20}{'match':40}{'books':>6}{'  home/draw/away':>18}")
     print("  " + "-" * 84)
@@ -87,15 +122,25 @@ def cmd_odds(args):
 
 
 def cmd_collect_odds(args):
-    n, path = markets.collect_bookmaker_snapshots(
+    n, path, meta = markets.collect_bookmaker_snapshots(
         regions=args.regions,
         out=args.out,
         use_cache=not args.fresh,
+        max_age=_max_age_seconds(args.stale_after_hours),
+        return_meta=True,
     )
+    _print_cache_and_quota(meta, args.regions)
     if path is None:
         print(f"Collected {n} bookmaker 1X2 rows.")
     else:
         print(f"Appended {n} bookmaker 1X2 rows to {path}.")
+
+
+def cmd_quota(args):
+    quota = markets.quota_status()
+    q = _quota_line(quota)
+    print(f"The Odds API quota: {q or 'quota headers not returned'}")
+    print("Checked via /sports, which The Odds API documents as zero-cost.")
 
 
 def main(argv=None):
@@ -121,6 +166,10 @@ def main(argv=None):
 
     o = sub.add_parser("odds", help="live bookmaker consensus odds (needs ODDS_API_KEY)")
     o.add_argument("--regions", default="eu,uk")
+    o.add_argument("--stale-after-hours", type=float, default=6.0,
+                   help="refresh API cache only after this many hours")
+    o.add_argument("--fresh", action="store_true",
+                   help="bypass the local API response cache")
     o.set_defaults(func=cmd_odds)
 
     co = sub.add_parser("collect-odds",
@@ -129,9 +178,14 @@ def main(argv=None):
                     help="The Odds API regions, e.g. eu,uk,us,au")
     co.add_argument("--out", default=str(DEFAULT_ODDS_SNAPSHOT),
                     help="CSV path for appended snapshots")
+    co.add_argument("--stale-after-hours", type=float, default=6.0,
+                    help="refresh API cache only after this many hours")
     co.add_argument("--fresh", action="store_true",
-                    help="bypass the local 6-hour API response cache")
+                    help="bypass the local API response cache")
     co.set_defaults(func=cmd_collect_odds)
+
+    q = sub.add_parser("quota", help="show The Odds API usage credits without odds cost")
+    q.set_defaults(func=cmd_quota)
 
     args = ap.parse_args(argv)
     args.func(args)

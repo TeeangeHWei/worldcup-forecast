@@ -203,20 +203,34 @@ predict.calibrate(m.match_probs("Brazil", "Morocco", home_advantage=0.0))
 export ODDS_API_KEY="你的key"
 ```
 
+也可以把 key 放在仓库根目录的 `.env` 中；CLI 会自动读取：
+
+```bash
+printf 'ODDS_API_KEY=你的key\n' > .env
+```
+
+查看剩余额度（使用 The Odds API 的零成本 `/sports` 端点）：
+
+```bash
+wcforecast quota
+```
+
 查看实时博彩公司 1X2 共识概率：
 
 ```bash
-wcforecast odds --regions eu,uk
+wcforecast odds --regions eu
 ```
 
 采集逐博彩公司赔率快照，用作后续盘口模型训练数据：
 
 ```bash
-wcforecast collect-odds --regions eu,uk --fresh
+wcforecast collect-odds --regions eu
 ```
 
 默认写入 `data/market/odds_snapshots.csv`，其中包含原始赔率、隐含概率、庄家水位
 和线性去水后的 fair probability。`data/market/` 已被 `.gitignore` 忽略，避免误提交本地盘口数据。
+默认会复用 6 小时内的本地 API 缓存；只有加 `--fresh` 才会强制刷新并消耗额度。The Odds API
+当前赔率的消耗约为 `市场数量 × region 数量`，因此低额度时优先使用 `--regions eu` 和 `h2h`。
 
 ## 设计原则：独立于市场
 
