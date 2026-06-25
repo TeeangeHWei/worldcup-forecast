@@ -13,6 +13,7 @@ import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -139,6 +140,7 @@ _BK_NAMES = {"USA": "United States", "Korea Republic": "South Korea", "South Kor
              "Côte d'Ivoire": "Ivory Coast", "DR Congo": "DR Congo", "Curacao": "Curaçao",
              "IR Iran": "Iran"}
 _QUOTA_HEADERS = ("x-requests-remaining", "x-requests-used", "x-requests-last")
+PROP_MARKETS = ("alternate_totals", "alternate_totals_corners", "alternate_totals_cards")
 
 
 def _dotenv_key() -> str | None:
@@ -359,3 +361,52 @@ def collect_bookmaker_snapshots(key=None, regions="eu,uk", out=None,
         path = Path(out)
         n = append_snapshot_csv(path, rows)
     return (n, path, meta) if return_meta else (n, path)
+
+
+def events_on_china_date(events: list[dict], date_cn: str) -> list[dict]:
+    """Filter The Odds API events by kickoff date in Asia/Shanghai."""
+    out = []
+    tz = ZoneInfo("Asia/Shanghai")
+    for event in events:
+        kickoff = event.get("commence_time")
+        if not kickoff:
+            continue
+        dt = datetime.fromisoformat(kickoff.replace("Z", "+00:00")).astimezone(tz)
+        if dt.date().isoformat() == date_cn:
+            out.append(event)
+    return sorted(out, key=lambda e: e.get("commence_time", ""))
+
+
+def fetch_event_odds(event_id: str, market: str, key=None, regions="eu") -> tuple[dict, dict]:
+    """Fetch one event-level market from The Odds API."""
+    r = requests.get(f"{ODDS_API}/sports/soccer_fifa_world_cup/events/{event_id}/odds",
+                     params={"apiKey": _odds_key(key), "regions": regions,
+                             "markets": market, "oddsFormat": "decimal"},
+                     timeout=90)
+    r.raise_for_status()
+    return r.json(), quota_from_headers(r.headers)
+
+
+def collect_prop_markets(date_cn: str, regions="eu", markets=PROP_MARKETS, out=None) -> Path:
+    """Collect event-level totals/corners/cards markets for events on a China date."""
+    events = fetch_bookmaker_odds(regions=regions, markets="h2h", use_cache=True)
+    targets = events_on_china_date(events, date_cn)
+    out = Path(out or CACHE.parent / "market" / f"event_props_{date_cn}_cn.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    collected = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
+
+    for event in targets:
+        event_id = event["id"]
+        home, away = _bk_name(event.get("home_team")), _bk_name(event.get("away_team"))
+        collected.setdefault(event_id, {"home": home, "away": away, "markets": {}})
+        for market in markets:
+            if market in collected[event_id]["markets"]:
+                continue
+            data, quota = fetch_event_odds(event_id, market, regions=regions)
+            collected[event_id]["markets"][market] = {
+                "fetched_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+                "quota": quota,
+                "data": data,
+            }
+            out.write_text(json.dumps(collected, ensure_ascii=False, indent=2), encoding="utf-8")
+    return out

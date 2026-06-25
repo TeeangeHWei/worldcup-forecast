@@ -1,11 +1,13 @@
-"""Command-line interface: ``wcforecast {forecast,predict,validate,odds,collect-odds,quota}``."""
+"""Command-line interface for forecasts, odds snapshots, quota checks, and prop reports."""
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 
 from . import data, markets, predict
 from . import model as model_mod
+from . import props as props_mod
 from . import ratings, simulate
 from .teams import HOSTS, INDEX
 
@@ -143,6 +145,35 @@ def cmd_quota(args):
     print("Checked via /sports, which The Odds API documents as zero-cost.")
 
 
+def cmd_collect_props(args):
+    path = markets.collect_prop_markets(
+        date_cn=args.date_cn,
+        regions=args.regions,
+        out=args.out,
+    )
+    print(f"Collected prop markets into {path}.")
+
+
+def cmd_props_report(args):
+    prop_path = args.props_in or str(data.DATA_DIR / "market" /
+                                    f"event_props_{args.date_cn}_cn.json")
+    md_out = args.out or str(data.DATA_DIR / "market" / f"props_report_{args.date_cn}_cn.md")
+    csv_out = args.csv or str(data.DATA_DIR / "market" /
+                              f"props_candidates_{args.date_cn}_cn.csv")
+    model, _ = _build_2026_model(args.refit)
+    markdown, rows = props_mod.build_report(
+        props_mod.load_prop_data(prop_path),
+        model,
+        water_min=args.water_min,
+        water_max=args.water_max,
+    )
+    Path(md_out).parent.mkdir(parents=True, exist_ok=True)
+    Path(md_out).write_text(markdown, encoding="utf-8")
+    props_mod.write_csv(csv_out, rows)
+    print(f"Wrote {md_out}")
+    print(f"Wrote {csv_out}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="wcforecast",
                                  description="Structural + Bayesian World Cup forecaster.")
@@ -186,6 +217,29 @@ def main(argv=None):
 
     q = sub.add_parser("quota", help="show The Odds API usage credits without odds cost")
     q.set_defaults(func=cmd_quota)
+
+    cp = sub.add_parser("collect-props",
+                        help="collect event-level totals/corners/cards markets by China date")
+    cp.add_argument("--date-cn", required=True, help="China date, e.g. 2026-06-26")
+    cp.add_argument("--regions", default="eu")
+    cp.add_argument("--out", default=None)
+    cp.set_defaults(func=cmd_collect_props)
+
+    pr = sub.add_parser("props-report",
+                        help="build a totals/corners/cards/correct-score prop report")
+    pr.add_argument("--date-cn", required=True, help="China date, e.g. 2026-06-26")
+    pr.add_argument("--props-in", default=None,
+                    help="JSON from collect-props")
+    pr.add_argument("--out", default=None,
+                    help="Markdown report path")
+    pr.add_argument("--csv", default=None,
+                    help="CSV candidate path")
+    pr.add_argument("--water-min", type=float, default=0.85,
+                    help="minimum HK water, e.g. 0.85 means decimal >= 1.85")
+    pr.add_argument("--water-max", type=float, default=1.25,
+                    help="maximum HK water for main-line reporting")
+    pr.add_argument("--refit", action="store_true")
+    pr.set_defaults(func=cmd_props_report)
 
     args = ap.parse_args(argv)
     args.func(args)

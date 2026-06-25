@@ -9,6 +9,7 @@ dist/
 venv/
 .pytest_cache/
 .ruff_cache/
+work/
 
 # Data: large public datasets are auto-downloaded; caches/posteriors are derived.
 # The small frozen 2026 snapshots under data/snapshots/ ARE committed (see data/README.md).

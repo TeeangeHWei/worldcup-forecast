@@ -232,6 +232,17 @@ wcforecast collect-odds --regions eu
 默认会复用 6 小时内的本地 API 缓存；只有加 `--fresh` 才会强制刷新并消耗额度。The Odds API
 当前赔率的消耗约为 `市场数量 × region 数量`，因此低额度时优先使用 `--regions eu` 和 `h2h`。
 
+按中国日期采集进球大小、角球大小、罚牌大小等 event-level props，并生成主盘口候选报告：
+
+```bash
+wcforecast collect-props --date-cn 2026-06-26 --regions eu
+wcforecast props-report --date-cn 2026-06-26 --water-min 0.85 --water-max 1.25
+```
+
+`props-report` 会用模型计算进球大小球 EV 和波胆概率；角球/罚牌目前只按市场去水概率排序，
+等积累到角球/罚牌历史数据后再训练独立模型。`water-min=0.85` 表示只接受 decimal odds
+不低于 `1.85` 的盘口；`water-max` 用于避免把 10 倍以上长尾备选盘误当成常规水位。
+
 ## 设计原则：独立于市场
 
 模型从不读取博彩赔率（无论是作为特征、校准目标，还是集成成员）。它的目的在于提供一个

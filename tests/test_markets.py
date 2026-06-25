@@ -86,3 +86,11 @@ def test_fetch_bookmaker_odds_uses_fresh_cache(tmp_path, monkeypatch):
     assert meta["cached"] is True
     assert meta["fetched_at"] == "2026-06-25T04:00:00+00:00"
     assert meta["quota"]["x-requests-remaining"] == "499"
+
+
+def test_events_on_china_date_filters_by_shanghai_date():
+    events = [
+        {"id": "a", "commence_time": "2026-06-25T20:00:00Z"},
+        {"id": "b", "commence_time": "2026-06-26T20:00:00Z"},
+    ]
+    assert [e["id"] for e in markets.events_on_china_date(events, "2026-06-26")] == ["a"]

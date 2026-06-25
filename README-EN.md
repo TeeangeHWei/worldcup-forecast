@@ -242,6 +242,20 @@ The CLI reuses a local 6-hour API cache by default; use `--fresh` only when you 
 to spend credits. Current odds cost is approximately `number of markets × number of
 regions`, so low-quota runs should start with `--regions eu` and `h2h` only.
 
+Collect event-level props by China date (goal totals, corner totals, card totals) and build
+a main-line candidate report:
+
+```bash
+wcforecast collect-props --date-cn 2026-06-26 --regions eu
+wcforecast props-report --date-cn 2026-06-26 --water-min 0.85 --water-max 1.25
+```
+
+`props-report` uses the model for goal-total EV and correct-score probabilities. Corners
+and cards are currently market-consensus screens only until a separate historical
+corners/cards dataset is added. `water-min=0.85` means decimal odds of at least `1.85`;
+`water-max` keeps long-tail alternate lines from being treated as ordinary Asian-water
+main lines.
+
 ## Design principle: independence from the market
 
 The model never ingests betting odds (as a feature, calibration target, or ensemble member).
