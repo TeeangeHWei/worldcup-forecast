@@ -136,11 +136,16 @@ def top_scores(score_probs: np.ndarray, max_each: int = 6, top: int = 5) -> list
 def build_report(prop_data: dict, model, water_min: float = 0.85, water_max: float = 1.25):
     """Return ``(markdown, csv_rows)`` for collected event props."""
     lines = [
-        "# 中国时间世界杯主盘口候选",
+        "# 中国时间世界杯盘口候选（中文解释版）",
         "",
         (f"筛选：decimal {1 + water_min:.2f}-{1 + water_max:.2f} "
-         f"（约港赔水位 {water_min:.2f}-{water_max:.2f}）。进球大小球用仓库模型估算 EV；"
-         "角球/罚牌只用市场去水概率排序，暂不是独立模型。"),
+         f"（约港赔水位 {water_min:.2f}-{water_max:.2f}）。"),
+        "",
+        "说明：",
+        "- 大小球：用仓库的进球模型计算模型胜率、走水概率和 EV。",
+        "- EV：按当前赔率计算的单位投注期望收益，正数表示模型认为价格偏高，不等于必然命中。",
+        "- 角球/罚牌：目前没有独立角球/罚牌模型，只按盘口去水后的市场概率排序。",
+        "- 波胆/比分：本次 The Odds API 返回的赛事盘口里没有 correct_score/波胆市场，所以下方只列模型比分概率，没有盘口水位。",
         "",
     ]
     csv_rows = []
@@ -150,7 +155,7 @@ def build_report(prop_data: dict, model, water_min: float = 0.85, water_max: flo
         pmf = total_pmf(score_probs)
 
         lines.append(f"## {home} vs {away}")
-        lines.append(f"xG: {home} {xgh:.2f} - {away} {xga:.2f}")
+        lines.append(f"预期进球：{home} {xgh:.2f} - {away} {xga:.2f}")
         lines.append("")
 
         goal_rows = []
@@ -160,6 +165,7 @@ def build_report(prop_data: dict, model, water_min: float = 0.85, water_max: flo
                 if not (water_min <= row["water"] <= water_max):
                     continue
                 row.update(asian_total_ev(pmf, row["side"], row["point"], row["price"]))
+                row["side_cn"] = _side_cn(row["side"])
                 row["kind"] = "goals"
                 row["match"] = f"{home} vs {away}"
                 goal_rows.append(row)
@@ -174,6 +180,7 @@ def build_report(prop_data: dict, model, water_min: float = 0.85, water_max: flo
                 market_rows = paired_market_rows(flatten_market(event["markets"][key], key))
                 market_rows = [r for r in market_rows if water_min <= r["water"] <= water_max]
                 for row in market_rows:
+                    row["side_cn"] = _side_cn(row["side"])
                     row["kind"] = label
                     row["match"] = f"{home} vs {away}"
                     csv_rows.append(row)
@@ -183,23 +190,28 @@ def build_report(prop_data: dict, model, water_min: float = 0.85, water_max: flo
             lines += _market_table(label, unit, market_rows)
 
         lines.append("")
-        lines.append("**波胆 Top 5（模型概率，未取到盘口）**")
-        lines.append(", ".join(f"{score} {prob * 100:.1f}%"
+        lines.append("**波胆/准确比分 Top 5（仅模型概率；API 未返回波胆盘口水位）**")
+        lines.append(f"比分格式是“{home}进球-{away}进球”："
+                     + ", ".join(f"{score} {prob * 100:.1f}%"
                                for score, prob in top_scores(score_probs)))
         lines.append("")
     return "\n".join(lines), csv_rows
 
 
+def _side_cn(side: str) -> str:
+    return {"Over": "大", "Under": "小"}.get(side, side)
+
+
 def _goal_table(rows: list[dict]) -> list[str]:
     out = [
         "**大小球（模型 EV 排序）**",
-        "| 选择 | 水位 | 庄家 | 模型胜率 | Push | EV |",
+        "| 选择 | 水位 | 庄家 | 模型命中率 | 走水 | EV |",
         "|---|---:|---|---:|---:|---:|",
     ]
     if not rows:
         return out + ["| 无 | | | | | |", ""]
     for row in rows:
-        out.append(f"| {row['side']} {row['point']:g} | {row['water']:.2f} | "
+        out.append(f"| {row['side_cn']} {row['point']:g} 球 | {row['water']:.2f} | "
                    f"{row['bookmaker']} | {row['model_win'] * 100:.1f}% | "
                    f"{row['push'] * 100:.1f}% | {row['ev'] * 100:+.1f}% |")
     return out + [""]
@@ -214,7 +226,8 @@ def _market_table(label: str, unit: str, rows: list[dict]) -> list[str]:
     if not rows:
         return out + ["| 无 | | | |", ""]
     for row in rows:
-        out.append(f"| {row['side']} {row['point']:g} {unit} | {row['water']:.2f} | "
+        unit_cn = "角球" if unit == "corners" else "张牌"
+        out.append(f"| {row['side_cn']} {row['point']:g} {unit_cn} | {row['water']:.2f} | "
                    f"{row['bookmaker']} | {row['fair_prob'] * 100:.1f}% |")
     return out + [""]
 

@@ -26,3 +26,8 @@ def test_paired_market_rows_adds_fair_probabilities():
     paired = props.paired_market_rows(rows)
     assert len(paired) == 2
     assert all(abs(row["fair_prob"] - 0.5) < 1e-12 for row in paired)
+
+
+def test_side_cn_translates_over_under():
+    assert props._side_cn("Over") == "大"
+    assert props._side_cn("Under") == "小"
